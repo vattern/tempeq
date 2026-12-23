@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "th-logger")(type "KiCad")(uri "${KIPRJMOD}/th-logger.pretty")(options "")(descr "TH-Logger footprints"))
+)

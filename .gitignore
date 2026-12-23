@@ -4,3 +4,9 @@ __pycache__/
 sdkconfig.esp32c6*
 *.jks
 *.keystore
+
+# KiCad
+hardware/*-backups/
+hardware/*.lck
+hardware/fp-info-cache
+hardware/*.kicad_prl
