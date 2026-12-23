@@ -33,10 +33,12 @@ static const ble_uuid128_t uuid_status = TH_UUID(0x05);    // R   flags/interval
 static const ble_uuid128_t uuid_control = TH_UUID(0x06);   // W   commands (0x01 = clear log)
 static const ble_uuid128_t uuid_name = TH_UUID(0x07);      // R/W advertised device name
 static const ble_uuid128_t uuid_id = TH_UUID(0x08);        // R   6-byte factory MAC (unit ID)
+static const ble_uuid128_t uuid_battery = TH_UUID(0x09);   // R   page of battery readings from the cursor
 
 #define CTRL_CLEAR 0x01
 
-enum { CH_TIME, CH_CURRENT, CH_CURSOR, CH_HISTORY, CH_STATUS, CH_CONTROL, CH_NAME, CH_ID, CH_ESS_TEMP, CH_ESS_HUM };
+enum { CH_TIME, CH_CURRENT, CH_CURSOR, CH_HISTORY, CH_STATUS, CH_CONTROL, CH_NAME, CH_ID, CH_BATTERY, CH_ESS_TEMP,
+       CH_ESS_HUM };
 
 static volatile bool connected;
 static volatile bool synced;
@@ -193,6 +195,28 @@ static int gatt_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
       }
       return append(ctxt->om, buf, len);
     }
+    case CH_BATTERY: {
+      // [next u32][resume u32][n u8] + n * (ts u32, mV u16), oldest first: the
+      // battery readings stored with records cursor..resume-1. Continue from
+      // `resume` until it reaches `next`. Built once per read, like History.
+      static uint8_t buf[9 + BATTERY_PAGE_SIZE * 6];
+      static uint16_t len;
+      if (ctxt->offset == 0 || len == 0) {
+        static battery_t page[BATTERY_PAGE_SIZE];
+        uint32_t first, next, resume;
+        datalog_range(&first, &next);
+        uint16_t n = datalog_read_battery(hist_cursor, page, BATTERY_PAGE_SIZE, BATTERY_SCAN_MAX, &resume);
+        put32(buf, next);
+        put32(buf + 4, resume);
+        buf[8] = (uint8_t)n;
+        for (int i = 0; i < n; i++) {
+          put32(buf + 9 + i * 6, page[i].ts);
+          put16(buf + 13 + i * 6, page[i].mv);
+        }
+        len = 9 + n * 6;
+      }
+      return append(ctxt->om, buf, len);
+    }
     case CH_STATUS: {
       // [flags u8 (bit0 = clock set)][interval_s u16][first u32][next u32][capacity u32][next_due u32]
       uint8_t buf[19];
@@ -236,6 +260,7 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
             CHR(&uuid_control, CH_CONTROL, BLE_GATT_CHR_F_WRITE),
             CHR(&uuid_name, CH_NAME, BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE),
             CHR(&uuid_id, CH_ID, BLE_GATT_CHR_F_READ),
+            CHR(&uuid_battery, CH_BATTERY, BLE_GATT_CHR_F_READ),
             {0},
         },
     },

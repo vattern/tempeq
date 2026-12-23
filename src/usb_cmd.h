@@ -4,9 +4,12 @@
 // Line-based command interface on the USB-Serial-JTAG port (the console).
 //
 //   status        -> STATUS clock_set=<0|1> now=<unix> interval=<s> count=<n> first=<n> next=<n>
-//                           capacity=<n> next_due=<unix>
+//                           capacity=<n> next_due=<unix> battery_mv=<mV> battery_ts=<unix>
+//                    (battery_mv=0 if there is no recent battery reading)
 //   dump [from]   -> ts,temp_c,humidity_pct  header, then one CSV line per reading (oldest first),
 //                    optionally only record numbers >= from
+//   battery [from] -> ts,battery_v  header, then one CSV line per battery reading (one every
+//                    TH_BAT_EVERY_N_READINGS readings), optionally only record numbers >= from
 //   time <unix>   -> set the clock (UTC)
 //   clear         -> delete all readings
 //   help

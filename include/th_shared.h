@@ -11,9 +11,17 @@
 #define TH_LP_RING_CAPACITY (24 * 3600 / TH_LOG_INTERVAL_S)    // 144 = 24 hours
 #define TH_LP_FLUSH_MARGIN  6
 
-// Why the LP core woke the main core (ulp_wake_reason).
+// Battery voltage is measured with every Nth reading (6 = hourly; 0 = never).
+// The C6's ADC can only be used by the main core, so the LP core wakes it
+// briefly for each battery reading.
+#define TH_BAT_EVERY_N_READINGS 6
+#define TH_BAT_NONE         0xFFFF  // bat_mv: no battery reading with this record
+#define TH_BAT_PENDING      0xFFFE  // bat_mv: LP core asked the main core to measure
+
+// Why the LP core woke the main core (ulp_wake_reason, a bit mask).
 #define TH_WAKE_BLE         1   // regular BLE window
 #define TH_WAKE_FLUSH       2   // ring nearly full: move readings, no BLE
+#define TH_WAKE_BATTERY     4   // measure the battery for the latest reading, no BLE
 
 // AHT21 I2C pins on the XIAO ESP32-C6 headers. The LP core bit-bangs I2C, so
 // these must be LP GPIOs (GPIO0..7); the XIAO only breaks out GPIO0..2 (D0..D2).
@@ -34,4 +42,6 @@ typedef struct {
   uint32_t ticks_hi;
   int16_t  temp;   // centi-degC
   uint16_t hum;    // centi-%RH
+  uint16_t bat_mv; // battery mV (filled in by the main core), or TH_BAT_NONE / TH_BAT_PENDING
+  uint16_t reserved;
 } th_record_t;

@@ -19,13 +19,17 @@ data class LoggerInfo(
     val lastSync: Long,
     /** Logger clock minus phone clock at the last sync, in seconds. */
     val clockOffset: Long,
+    /** Latest battery voltage in millivolts, 0 = never read. */
+    val batteryMv: Int = 0,
+    /** Phone-clock unix time of the reading the battery was measured with. */
+    val batteryTs: Long = 0,
 )
 
 data class Reading(val ts: Long, val tempC: Double?, val humidity: Double?)
 
 /** All readings, kept per logger (by its ID) and keyed by record number so re-reads don't duplicate. */
 class Store private constructor(context: Context) :
-    SQLiteOpenHelper(context, "thlogger.db", null, 1) {
+    SQLiteOpenHelper(context, "thlogger.db", null, 2) {
 
     private val _changes = MutableStateFlow(0L)
     /** Bumped on every write, so the UI can reload. */
@@ -35,7 +39,8 @@ class Store private constructor(context: Context) :
         db.execSQL(
             """CREATE TABLE logger (id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL,
                next INTEGER NOT NULL, interval_s INTEGER NOT NULL, capacity INTEGER NOT NULL,
-               last_sync INTEGER NOT NULL, clock_offset INTEGER NOT NULL)""",
+               last_sync INTEGER NOT NULL, clock_offset INTEGER NOT NULL,
+               battery_mv INTEGER NOT NULL DEFAULT 0, battery_ts INTEGER NOT NULL DEFAULT 0)""",
         )
         db.execSQL(
             """CREATE TABLE reading (logger TEXT NOT NULL, rec INTEGER NOT NULL, ts INTEGER NOT NULL,
@@ -44,7 +49,12 @@ class Store private constructor(context: Context) :
         db.execSQL("CREATE INDEX reading_ts ON reading (logger, ts)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE logger ADD COLUMN battery_mv INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE logger ADD COLUMN battery_ts INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     private fun changed() {
         _changes.value++
@@ -52,7 +62,7 @@ class Store private constructor(context: Context) :
 
     fun loggers(): List<LoggerInfo> = readableDatabase.rawQuery(
         """SELECT id, name, address, next, interval_s, capacity, last_sync, clock_offset,
-           (SELECT COUNT(*) FROM reading WHERE logger = id) FROM logger ORDER BY name""",
+           (SELECT COUNT(*) FROM reading WHERE logger = id), battery_mv, battery_ts FROM logger ORDER BY name""",
         null,
     ).use { c ->
         buildList {
@@ -61,6 +71,7 @@ class Store private constructor(context: Context) :
                     id = c.getString(0), name = c.getString(1), address = c.getString(2),
                     next = c.getLong(3), intervalS = c.getInt(4), capacity = c.getLong(5),
                     lastSync = c.getLong(6), clockOffset = c.getLong(7), count = c.getLong(8),
+                    batteryMv = c.getInt(9), batteryTs = c.getLong(10),
                 ),
             )
         }
@@ -99,6 +110,7 @@ class Store private constructor(context: Context) :
                 put("id", info.id); put("name", info.name); put("address", info.address)
                 put("next", info.next); put("interval_s", info.intervalS); put("capacity", info.capacity)
                 put("last_sync", info.lastSync); put("clock_offset", info.clockOffset)
+                put("battery_mv", info.batteryMv); put("battery_ts", info.batteryTs)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )

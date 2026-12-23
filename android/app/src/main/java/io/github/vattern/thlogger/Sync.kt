@@ -114,11 +114,30 @@ object Sync {
                 if (total > 120) progress("Reading log… $fetched of $total")
             }
 
+            // Latest battery reading, from the last few hours of records. Older firmware has
+            // no Battery characteristic; a failed read keeps the value from the last sync.
+            var battery: BatteryRecord? = null
+            if (gatt.has(Th.BATTERY)) {
+                try {
+                    var pos = max(status.first, status.next - 36)
+                    while (pos < status.next) {
+                        gatt.write(Th.CURSOR, u32Bytes(pos))
+                        val page = parseBattery(gatt.read(Th.BATTERY))
+                        page.records.lastOrNull()?.let { battery = it }
+                        if (page.resume <= pos) break
+                        pos = page.resume
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
             store.upsertLogger(
                 LoggerInfo(
                     id = id, name = name, address = device.address, next = cursor,
                     intervalS = status.intervalS, capacity = status.capacity, count = 0,
                     lastSync = System.currentTimeMillis(), clockOffset = (devTime - nowS).roundToLong(),
+                    batteryMv = battery?.mv ?: stored?.batteryMv ?: 0,
+                    batteryTs = battery?.let { fixTs(it.ts) } ?: stored?.batteryTs ?: 0,
                 ),
             )
             return SyncResult(id, name, fetched)

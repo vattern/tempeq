@@ -18,6 +18,13 @@
 // Fit an external pull-up (100k to 3V3). Set to -1 to disable.
 #define PIN_WAKE_BUTTON    0
 
+// Battery sense: VBAT through a 10M/10M divider (hardware/th-logger.kicad_sch)
+// to GPIO6, the MTCK pad on the back of the XIAO (ADC1 channel 6). It must be
+// an ADC pin; D0..D2 are taken. Battery mV = ADC mV * NUM / DEN.
+#define PIN_BAT_SENSE      6
+#define BAT_DIVIDER_NUM    2
+#define BAT_DIVIDER_DEN    1
+
 // XIAO ESP32-C6 RF switch: GPIO3 LOW powers it, GPIO14 selects the antenna
 // (LOW = on-board ceramic, HIGH = U.FL connector).
 #define PIN_RF_SWITCH_EN   3
@@ -47,6 +54,11 @@
 
 // Records per history page. 9 + 60 * 8 = 489 bytes (< 512 byte ATT limit).
 #define HISTORY_PAGE_SIZE  60
+// Battery readings per Battery page. 9 + 60 * 6 = 369 bytes. A page scans at
+// most BATTERY_SCAN_MAX records, so a client steps over old readings without
+// battery values in a bounded number of reads.
+#define BATTERY_PAGE_SIZE  60
+#define BATTERY_SCAN_MAX   2048
 
 // Any unix time before this is considered "clock not set" (2020-01-01).
 #define MIN_VALID_EPOCH    1577836800UL

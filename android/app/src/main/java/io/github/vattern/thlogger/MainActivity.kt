@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
@@ -50,7 +52,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -295,12 +301,75 @@ private fun CurrentCard(s: UiState) {
                 Text(r.humidity?.let { "%.0f %%".format(it) } ?: "– %", style = MaterialTheme.typography.displaySmall, color = HUM_COLOR)
             }
             Text("Reading from ${timeFmt.format(Instant.ofEpochSecond(r.ts))}", style = MaterialTheme.typography.bodySmall)
+            s.selected?.takeIf { it.batteryMv > 0 }?.let { l ->
+                Row(
+                    Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BatteryIcon(l.batteryMv)
+                    Text(
+                        "%.2f V".format(l.batteryMv / 1000.0) +
+                            if (l.batteryTs > 0) " · ${ago(l.batteryTs * 1000)}" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             s.selected?.let { l ->
                 Text(
                     "Last synced ${ago(l.lastSync)} · ${l.count} readings on this phone",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+        }
+    }
+}
+
+private val BAT_GREEN = Color(0xFF43A047)
+private val BAT_AMBER = Color(0xFFFFB300)
+private val BAT_RED = Color(0xFFE53935)
+
+/** Bars for a 1-cell LiPo's resting voltage: 4 ≥ 4.00 V, 3 ≥ 3.85, 2 ≥ 3.75, 1 ≥ 3.65, else 0. */
+private fun batteryBars(mv: Int) = when {
+    mv >= 4000 -> 4
+    mv >= 3850 -> 3
+    mv >= 3750 -> 2
+    mv >= 3650 -> 1
+    else -> 0
+}
+
+/** Green with 3–4 bars, amber with 2, red with 1 or none. */
+private fun batteryColor(bars: Int) = when {
+    bars >= 3 -> BAT_GREEN
+    bars == 2 -> BAT_AMBER
+    else -> BAT_RED
+}
+
+/** A battery outline with four bars, filled and coloured by [mv]. */
+@Composable
+private fun BatteryIcon(mv: Int, modifier: Modifier = Modifier) {
+    val bars = batteryBars(mv)
+    val color = batteryColor(bars)
+    val outline = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.width(40.dp).height(20.dp)) {
+        val stroke = 2.dp.toPx()
+        val nub = 3.dp.toPx()
+        val bodyW = size.width - nub
+        drawRoundRect(
+            outline, Offset(stroke / 2, stroke / 2), Size(bodyW - stroke, size.height - stroke),
+            CornerRadius(3.dp.toPx()), style = Stroke(stroke),
+        )
+        drawRoundRect(
+            outline, Offset(bodyW, size.height * 0.3f), Size(nub, size.height * 0.4f), CornerRadius(1.dp.toPx()),
+        )
+        val pad = stroke + 1.5.dp.toPx()
+        val gap = 2.dp.toPx()
+        val barW = (bodyW - 2 * pad - 3 * gap) / 4
+        for (i in 0 until 4) {
+            drawRoundRect(
+                if (i < bars) color else outline.copy(alpha = 0.15f),
+                Offset(pad + i * (barW + gap), pad), Size(barW, size.height - 2 * pad), CornerRadius(1.dp.toPx()),
+            )
         }
     }
 }

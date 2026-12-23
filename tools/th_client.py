@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Host tool for the TH-Logger: sync the clock, dump all stored readings, clear the log.
+"""Host tool for the TH-Logger: sync the clock, dump readings and battery history, clear the log.
 
 Over Bluetooth (needs: pip install bleak):
     python tools/th_client.py sync          # set device clock to this PC's UTC time
     python tools/th_client.py dump          # print every stored reading as CSV
     python tools/th_client.py dump --sync   # set clock first, then dump
     python tools/th_client.py status
+    python tools/th_client.py battery       # battery voltage history as CSV (hourly)
     python tools/th_client.py clear         # delete all readings (asks first; --yes to skip)
     python tools/th_client.py rename Garage # change the name the logger advertises as
 
@@ -36,6 +37,7 @@ UUID_HISTORY = "7e1a0004" + BASE
 UUID_STATUS = "7e1a0005" + BASE
 UUID_CONTROL = "7e1a0006" + BASE
 UUID_NAME = "7e1a0007" + BASE
+UUID_BATTERY = "7e1a0009" + BASE
 CTRL_CLEAR = 0x01
 NAME_MAX_LEN = 24
 MIN_VALID_EPOCH = 1577836800
@@ -58,12 +60,18 @@ def fmt_record(ts, t, h):
     return f"{fmt_time(ts)},{temp},{hum}"
 
 
-def print_status(clock_set, dev_time, interval, count, cap, due, latest):
+def print_status(clock_set, dev_time, interval, count, cap, due, latest, battery=None):
     print(f"clock set: {clock_set}  device time: {dev_time}  (host {int(time.time())})")
     days = count * interval / 86400
     print(f"interval: {interval}s  readings: {count} ({days:.1f} days) of {cap}  next reading: {fmt_time(due)}")
     if latest:
         print("latest:", fmt_record(*latest))
+    if battery:
+        print(f"battery: {battery[1] / 1000:.3f} V at {fmt_time(battery[0])}")
+
+
+def fmt_battery(ts, mv):
+    return f"{fmt_time(ts)},{mv / 1000:.3f}"
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +100,19 @@ async def ble_read_history(client, first):
             return records
         if len(records) % 1200 == 0:
             print(f"  {len(records)} / {nxt - first} readings...", file=sys.stderr)
+
+
+async def ble_read_battery(client, first):
+    """Battery readings stored with record numbers >= `first`: [(ts, mV)]."""
+    out, cursor = [], first
+    while True:
+        await client.write_gatt_char(UUID_CURSOR, struct.pack("<I", cursor), response=True)
+        page = await client.read_gatt_char(UUID_BATTERY)
+        nxt, resume, n = struct.unpack_from("<IIB", page)
+        out += [struct.unpack_from("<IH", page, 9 + i * 6) for i in range(n)]
+        if resume >= nxt or resume == cursor:
+            return out
+        cursor = resume
 
 
 def confirm_clear(args, count):
@@ -140,13 +161,27 @@ async def run_ble(args):
                 print("name:", dev.name)
             dev_time = struct.unpack("<I", await client.read_gatt_char(UUID_TIME))[0]
             latest = decode_record(await client.read_gatt_char(UUID_CURRENT)) if count else None
-            print_status(st["clock_set"], dev_time, st["interval"], count, st["cap"], st["due"], latest)
+            try:  # the latest battery reading is within the last few hours of records
+                bats = await ble_read_battery(client, max(st["next"] - 36, st["first"]))
+            except Exception:
+                bats = []  # firmware without battery support
+            print_status(st["clock_set"], dev_time, st["interval"], count, st["cap"], st["due"], latest,
+                         bats[-1] if bats else None)
 
         if args.cmd == "dump":
             print(f"Reading {count} readings...", file=sys.stderr)
             print("time_utc,temp_c,humidity_pct")
             for rec in await ble_read_history(client, st["first"]):
                 print(fmt_record(*rec))
+
+        if args.cmd == "battery":
+            try:
+                bats = await ble_read_battery(client, st["first"])
+            except Exception as e:
+                raise SystemExit(f"Battery read failed (firmware too old?): {e}")
+            print("time_utc,battery_v")
+            for ts, mv in bats:
+                print(fmt_battery(ts, mv))
 
         if args.cmd == "clear":
             if confirm_clear(args, count):
@@ -247,13 +282,25 @@ def run_usb(args):
                 print("name:", name[5:])
             # Only the latest reading is needed: dump from the last record number.
             rows = parse_dump(usb_command(s, f"dump {max(int(f['next']) - 1, 0)}"))
+            bat_mv = int(f.get("battery_mv", 0))
             print_status(f["clock_set"] == "1", int(f["now"]), int(f["interval"]), count,
-                         int(f["capacity"]), int(f["next_due"]), rows[-1] if rows else None)
+                         int(f["capacity"]), int(f["next_due"]), rows[-1] if rows else None,
+                         (int(f["battery_ts"]), bat_mv) if bat_mv else None)
 
         if args.cmd == "dump":
             print("time_utc,temp_c,humidity_pct")
             for rec in parse_dump(usb_command(s, "dump")):
                 print(fmt_record(*rec))
+
+        if args.cmd == "battery":
+            print("time_utc,battery_v")
+            for line in usb_command(s, "battery"):
+                parts = line.split(",")
+                if len(parts) == 2 and parts[0].isdigit():
+                    try:
+                        print(fmt_battery(int(parts[0]), round(float(parts[1]) * 1000)))
+                    except ValueError:
+                        continue  # line mangled by interleaved log output
 
         if args.cmd == "clear":
             if confirm_clear(args, count):
@@ -279,7 +326,7 @@ def parse_dump(lines):
 # ---------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "dump", "status", "clear", "rename"])
+    ap.add_argument("cmd", choices=["sync", "dump", "battery", "status", "clear", "rename"])
     ap.add_argument("value", nargs="?", help="rename: the new name")
     ap.add_argument("--sync", action="store_true", help="also set the clock")
     ap.add_argument("--yes", action="store_true", help="clear without asking")

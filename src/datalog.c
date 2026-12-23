@@ -21,6 +21,8 @@
 #include "ulp_lp_core_lp_timer_shared.h"
 #include "ulp_main.h"
 
+#include "battery.h"
+
 static const char *TAG = "datalog";
 
 extern const uint8_t ulp_main_bin_start[] asm("_binary_ulp_main_bin_start");
@@ -56,7 +58,7 @@ typedef struct {
   uint16_t boot;    // power-on session the reading was taken in
   int16_t  temp;
   uint16_t hum;
-  uint16_t reserved;
+  uint16_t bat_mv;  // battery mV, or TH_BAT_NONE (0xFFFF: erased / older firmware)
 } flash_rec_t;
 
 #define RECS_PER_SECTOR ((SECTOR_SIZE - sizeof(sector_hdr_t)) / sizeof(flash_rec_t))  // 340
@@ -287,11 +289,51 @@ void datalog_start_lp_core(void) {
   datalog_realign_after_reading();
 }
 
+// The LP core marks a reading TH_BAT_PENDING when it wants the battery measured
+// with it. Measure for the newest reading; older pending ones (missed) get none.
+static void fill_battery(void) {
+  uint32_t total = ulp_log_total, done = ulp_flushed_total;
+  if (total - done > TH_LP_RING_CAPACITY) done = total - TH_LP_RING_CAPACITY;
+  for (uint32_t i = done; i != total; i++) {
+    volatile th_record_t *r = &LP_RING[i % TH_LP_RING_CAPACITY];
+    if (r->bat_mv == TH_BAT_PENDING) r->bat_mv = i == total - 1 ? battery_read_mv() : TH_BAT_NONE;
+  }
+}
+
+// Latest on-demand measurement (button pressed while awake). Not stored in the
+// flash log, so it is lost when the main core goes to sleep.
+static battery_t manual_bat;
+static bool have_manual_bat;
+
+uint16_t datalog_measure_battery_now(void) {
+  uint16_t mv = battery_read_mv();
+  if (mv == TH_BAT_NONE) return mv;
+  LOCK();
+  manual_bat.mv = mv;
+  manual_bat.ts = datalog_now();
+  have_manual_bat = true;
+  UNLOCK();
+  return mv;
+}
+
+bool datalog_request_battery(void) {
+  LOCK();
+  uint32_t total = ulp_log_total;
+  bool ok = total != ulp_flushed_total;
+  if (ok) {
+    volatile th_record_t *r = &LP_RING[(total - 1) % TH_LP_RING_CAPACITY];
+    if (r->bat_mv == TH_BAT_NONE) r->bat_mv = TH_BAT_PENDING;
+  }
+  UNLOCK();
+  return ok;
+}
+
 void datalog_flush(void) {
   if (ulp_log_total == ulp_flushed_total) return;
 
   static th_record_t raw[TH_LP_RING_CAPACITY];
   LOCK();
+  fill_battery();
   uint32_t total, seq;
   // Seqlock: retry if the LP core wrote a record while we were copying.
   do {
@@ -322,7 +364,7 @@ void datalog_flush(void) {
         .boot = (uint16_t)st.boot,
         .temp = r->temp,
         .hum = r->hum,
-        .reserved = 0xFFFF,
+        .bat_mv = r->bat_mv == TH_BAT_PENDING ? TH_BAT_NONE : r->bat_mv,
     };
     append(&f);
   }
@@ -364,6 +406,7 @@ uint16_t datalog_read(uint32_t start, reading_t *out, uint16_t n, uint32_t *actu
       out[done + i].ts = resolve_ts(&buf[i]);
       out[done + i].temp = buf[i].temp;
       out[done + i].hum = buf[i].hum;
+      out[done + i].bat_mv = buf[i].bat_mv;
     }
     done += run;
   }
@@ -375,6 +418,68 @@ bool datalog_latest(reading_t *out) {
   uint32_t first, next, s;
   datalog_range(&first, &next);
   return next > first && datalog_read(next - 1, out, 1, &s) == 1;
+}
+
+// These two run from both the BLE task and the USB command loop, so their
+// scratch pages are on the stack (datalog_read takes the lock itself).
+#define BAT_SCAN_CHUNK 32
+
+uint16_t datalog_read_battery(uint32_t start, battery_t *out, uint16_t max_n, uint32_t max_scan,
+                              uint32_t *resume) {
+  reading_t page[BAT_SCAN_CHUNK];
+  uint32_t first, next, pos;
+  datalog_range(&first, &next);
+  if (start < first) start = first;
+  if (start > next) start = next;
+  uint32_t end = next - start > max_scan ? start + max_scan : next;
+  uint16_t found = 0;
+  pos = start;
+  while (pos < end && found < max_n) {
+    uint32_t want = end - pos < BAT_SCAN_CHUNK ? end - pos : BAT_SCAN_CHUNK;
+    uint32_t actual;
+    uint16_t n = datalog_read(pos, page, want, &actual);
+    if (n == 0 || actual != pos) break;  // log changed underneath us
+    uint16_t i;
+    for (i = 0; i < n && found < max_n; i++) {
+      if (page[i].bat_mv == TH_BAT_NONE) continue;
+      out[found].ts = page[i].ts;
+      out[found].mv = page[i].bat_mv;
+      found++;
+    }
+    pos += i;
+  }
+  *resume = pos;
+  return found;
+}
+
+static bool latest_logged_battery(battery_t *out) {
+  reading_t page[BAT_SCAN_CHUNK];
+  uint32_t first, next, actual;
+  datalog_range(&first, &next);
+  uint32_t stop = next - first > BATTERY_SCAN_MAX ? next - BATTERY_SCAN_MAX : first;
+  for (uint32_t end = next; end > stop;) {
+    uint32_t pos = end - stop > BAT_SCAN_CHUNK ? end - BAT_SCAN_CHUNK : stop;
+    uint16_t n = datalog_read(pos, page, end - pos, &actual);
+    for (int i = n - 1; i >= 0; i--) {
+      if (page[i].bat_mv == TH_BAT_NONE) continue;
+      out->ts = page[i].ts;
+      out->mv = page[i].bat_mv;
+      return true;
+    }
+    end = pos;
+  }
+  return false;
+}
+
+bool datalog_latest_battery(battery_t *out) {
+  bool have = latest_logged_battery(out);
+  LOCK();
+  if (have_manual_bat && (!have || manual_bat.ts >= out->ts)) {
+    *out = manual_bat;
+    have = true;
+  }
+  UNLOCK();
+  return have;
 }
 
 void datalog_clear(void) {

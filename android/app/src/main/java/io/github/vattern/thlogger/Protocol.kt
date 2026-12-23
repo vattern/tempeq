@@ -17,6 +17,7 @@ object Th {
     val CONTROL: UUID = uuid(0x06)
     val NAME: UUID = uuid(0x07)
     val ID: UUID = uuid(0x08)
+    val BATTERY: UUID = uuid(0x09)
 
     const val CTRL_CLEAR: Byte = 0x01
     const val NAME_MAX_LEN = 24
@@ -40,6 +41,12 @@ data class Status(
 
 /** One reading. Temperature and humidity are in hundredths; null = failed sensor read. */
 data class Record(val ts: Long, val tempC100: Int?, val hum100: Int?)
+
+/** A battery reading: [ts] is the timestamp of the reading it was taken with. */
+data class BatteryRecord(val ts: Long, val mv: Int)
+
+/** [resume] is the record number to continue from; it equals the log's `next` when done. */
+data class BatteryPage(val next: Long, val resume: Long, val records: List<BatteryRecord>)
 
 data class HistoryPage(val next: Long, val start: Long, val records: List<Record>)
 
@@ -81,6 +88,15 @@ fun parseHistory(bytes: ByteArray): HistoryPage {
     val n = b.u8()
     require(bytes.size >= 9 + n * Th.RECORD_SIZE) { "short history page" }
     return HistoryPage(next, start, List(n) { b.record() })
+}
+
+fun parseBattery(bytes: ByteArray): BatteryPage {
+    val b = le(bytes)
+    val next = b.u32()
+    val resume = b.u32()
+    val n = b.u8()
+    require(bytes.size >= 9 + n * 6) { "short battery page" }
+    return BatteryPage(next, resume, List(n) { BatteryRecord(b.u32(), b.u16()) })
 }
 
 /** Stable unit ID, same format as the web page: "mac-" + hex of the factory MAC. */

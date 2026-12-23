@@ -44,10 +44,14 @@ static void cmd_status(void) {
   datalog_range(&first, &next);
   reading_t last;
   bool have = datalog_latest(&last);
-  printf("STATUS clock_set=%d now=%lu interval=%d count=%lu first=%lu next=%lu capacity=%lu next_due=%lu\n",
+  battery_t bat;
+  bool have_bat = datalog_latest_battery(&bat);
+  printf("STATUS clock_set=%d now=%lu interval=%d count=%lu first=%lu next=%lu capacity=%lu next_due=%lu"
+         " battery_mv=%u battery_ts=%lu\n",
          datalog_time_valid() ? 1 : 0, (unsigned long)datalog_now(), TH_LOG_INTERVAL_S,
          (unsigned long)(next - first), (unsigned long)first, (unsigned long)next,
-         (unsigned long)datalog_capacity(), (unsigned long)datalog_next_due(have ? &last : NULL));
+         (unsigned long)datalog_capacity(), (unsigned long)datalog_next_due(have ? &last : NULL),
+         have_bat ? bat.mv : 0, (unsigned long)(have_bat ? bat.ts : 0));
   printf("OK\n");
 }
 
@@ -76,6 +80,24 @@ static void cmd_dump(uint32_t from) {
   printf("OK\n");
 }
 
+// battery [from]: battery readings stored with record numbers >= from (default: all)
+static void cmd_battery(uint32_t from) {
+  datalog_flush();
+  static battery_t page[64];
+  uint32_t first, next, pos = from;
+  datalog_range(&first, &next);
+  printf("ts,battery_v\n");
+  for (;;) {
+    uint32_t prev = pos;
+    uint16_t n = datalog_read_battery(pos, page, 64, BATTERY_SCAN_MAX, &pos);
+    for (uint16_t i = 0; i < n; i++)
+      printf("%lu,%u.%03u\n", (unsigned long)page[i].ts, page[i].mv / 1000, page[i].mv % 1000);
+    if (pos >= next || pos == prev) break;
+    vTaskDelay(1);
+  }
+  printf("OK\n");
+}
+
 static void handle(char *cmd) {
   while (*cmd == ' ') cmd++;
   if (strcmp(cmd, "status") == 0) {
@@ -84,6 +106,10 @@ static void handle(char *cmd) {
     cmd_dump(0);
   } else if (strncmp(cmd, "dump ", 5) == 0) {
     cmd_dump((uint32_t)strtoul(cmd + 5, NULL, 10));
+  } else if (strcmp(cmd, "battery") == 0) {
+    cmd_battery(0);
+  } else if (strncmp(cmd, "battery ", 8) == 0) {
+    cmd_battery((uint32_t)strtoul(cmd + 8, NULL, 10));
   } else if (strcmp(cmd, "clear") == 0) {
     datalog_clear();
     printf("OK\n");
@@ -109,7 +135,7 @@ static void handle(char *cmd) {
       printf("NAME %s\nOK\n", ble_name());
     }
   } else if (strcmp(cmd, "help") == 0) {
-    printf("commands: status | dump [from] | time <unix> | clear | name [new name] | help\nOK\n");
+    printf("commands: status | dump [from] | battery [from] | time <unix> | clear | name [new name] | help\nOK\n");
   } else {
     printf("ERR unknown command '%s' (try help)\n", cmd);
   }

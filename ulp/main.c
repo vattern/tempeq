@@ -1,6 +1,7 @@
 // LP-core program: runs every TH_LOG_INTERVAL_S (woken by the LP timer),
 // reads the AHT21 over bit-banged I2C, appends to a staging ring buffer in LP
-// SRAM and wakes the main core when it is due a BLE window or the ring needs
+// SRAM and wakes the main core when it is due a BLE window, a battery
+// measurement (every TH_BAT_EVERY_N_READINGS readings), or the ring needs
 // emptying into flash. Runs for ~100 ms per reading; the main core
 // and radio stay in deep sleep throughout.
 //
@@ -23,8 +24,9 @@ volatile uint32_t log_total;     // readings ever taken; record i is at log_buf[
 volatile uint32_t flushed_total; // set by HP: readings already moved to flash
 volatile uint32_t log_seq;       // seqlock: odd while a record is being written
 volatile uint32_t wake_every_n;  // set by HP: wake main core every N readings (0 = never)
-volatile uint32_t wake_reason;   // TH_WAKE_* for the last wake we triggered
+volatile uint32_t wake_reason;   // TH_WAKE_* bits for the last wake we triggered
 volatile uint32_t readings_since_wake;
+volatile uint32_t readings_since_bat;
 volatile uint32_t sensor_powered_up;
 // Diagnostics: 0 ok, 1 no ACK to status read (not connected / wiring / pull-ups),
 // 2 no ACK to measure command, 3 read failed, 4 still busy, 5 CRC mismatch.
@@ -188,6 +190,13 @@ int main(void) {
     hum = TH_HUM_ERROR;
   }
 
+  // Every Nth reading also gets a battery voltage, measured by the main core.
+  bool bat_due = false;
+  if (TH_BAT_EVERY_N_READINGS && ++readings_since_bat >= TH_BAT_EVERY_N_READINGS) {
+    readings_since_bat = 0;
+    bat_due = true;
+  }
+
   uint32_t total = log_total;
   uint32_t head = total % TH_LP_RING_CAPACITY;
   log_seq++;
@@ -195,15 +204,20 @@ int main(void) {
   log_buf[head].ticks_hi = (uint32_t)(ticks >> 32);
   log_buf[head].temp = temp;
   log_buf[head].hum = hum;
+  log_buf[head].bat_mv = bat_due ? TH_BAT_PENDING : TH_BAT_NONE;
+  log_buf[head].reserved = 0xFFFF;
   log_total = total + 1;
   log_seq++;
 
+  uint32_t reason = 0;
   if (wake_every_n && ++readings_since_wake >= wake_every_n) {
     readings_since_wake = 0;
-    wake_reason = TH_WAKE_BLE;
-    ulp_lp_core_wakeup_main_processor();
-  } else if (log_total - flushed_total >= TH_LP_RING_CAPACITY - TH_LP_FLUSH_MARGIN) {
-    wake_reason = TH_WAKE_FLUSH;
+    reason |= TH_WAKE_BLE;
+  }
+  if (log_total - flushed_total >= TH_LP_RING_CAPACITY - TH_LP_FLUSH_MARGIN) reason |= TH_WAKE_FLUSH;
+  if (bat_due) reason |= TH_WAKE_BATTERY;
+  if (reason) {
+    wake_reason = reason;
     ulp_lp_core_wakeup_main_processor();
   }
   return 0;  // LP core halts; the LP timer wakes it again next interval
